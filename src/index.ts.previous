@@ -1,0 +1,48 @@
+#!/usr/bin/env bun
+
+import { createCliRenderer, TextRenderable, BoxRenderable } from "@opentui/core";
+import { theme } from "./tui/theme";
+
+const renderer = await createCliRenderer();
+
+renderer.setBackgroundColor(theme.background);
+
+const container = new BoxRenderable(renderer, {
+  id: "home",
+  width: "100%",
+  height: "100%",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+});
+
+const logo = new TextRenderable(renderer, {
+  id: "logo",
+  content: `
+██╗   ██╗███████╗ ██████╗████████╗ ██████╗ ██████╗
+██║   ██║██╔════╝██╔════╝╚══██╔══╝██╔═══██╗██╔══██╗
+██║   ██║█████╗  ██║        ██║   ██║   ██║██████╔╝
+╚██╗ ██╔╝██╔══╝  ██║        ██║   ██║   ██║██╔══██╗
+ ╚████╔╝ ███████╗╚██████╗   ██║   ╚██████╔╝██║  ██║
+  ╚═══╝  ╚══════╝ ╚═════╝   ╚═╝    ╚═════╝ ╚═╝  ╚═╝
+`,
+  fg: theme.primary,
+});
+
+const subtitle = new TextRenderable(renderer, {
+  id: "subtitle",
+  content: "AI Development Terminal",
+  fg: theme.muted,
+});
+
+const version = new TextRenderable(renderer, {
+  id: "version",
+  content: "Vector v1.0.0  |  Ctrl+C to exit",
+  fg: theme.muted,
+});
+
+container.add(logo);
+container.add(subtitle);
+container.add(version);
+
+renderer.root.add(container);

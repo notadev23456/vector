@@ -1,0 +1,32 @@
+{
+  "name": "@notadev23456/vector",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "typecheck": "bun check",
+    "dev": "bun run src/index.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.127",
+    "@ai-sdk/google": "^4.0.148",
+    "@ai-sdk/openai": "^4.0.143",
+    "@ai-sdk/openai-compatible": "^3.0.111",
+    "@opentui/core": "^0.9.19",
+    "@opentui/react": "^0.9.19",
+    "ai": "^7.1.18",
+    "react": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "version": "1.0.0",
+  "description": "AI Development Terminal",
+  "bin": {
+    "vector": "./src/index.ts"
+  }
+}
