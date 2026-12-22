@@ -1,3 +1,8 @@
+import {
+  getMCPTools,
+  callMCPTool
+} from '../mcp/manager.ts';
+
 import { getCredentials } from '../config';
 import { getPermissions } from '../permissions';
 import { executeTool } from '../tools/executor';
@@ -128,12 +133,36 @@ export async function runAgent(
 
   const plan = mode.toLowerCase() === 'plan';
 
+  const mcpDeclarations = [
+    {
+      name: 'mcp_list_tools',
+      description: 'Discover connected MCP tools and their input schemas.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {}
+      }
+    },
+    {
+      name: 'mcp_call_tool',
+      description: 'Execute a connected MCP tool after user approval.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          server: { type: 'STRING' },
+          name: { type: 'STRING' },
+          argumentsJson: { type: 'STRING' }
+        },
+        required: ['server', 'name', 'argumentsJson']
+      }
+    }
+  ];
+
   const allowedTools = plan
     ? declarations.filter(tool =>
         ['read_file', 'list_files', 'todo_write']
           .includes(tool.name)
       )
-    : declarations;
+    : [...declarations, ...mcpDeclarations];
 
   const contents: any[] = messages.map(message => ({
     role: message.role === 'assistant'
@@ -235,6 +264,8 @@ Respond in the user's language.
         }
 
         const permission =
+          name === 'mcp_list_tools' ? 'allow' :
+          name === 'mcp_call_tool' ? 'ask' :
           getPermissions()[name] || 'deny';
 
         if (permission === 'deny') {
@@ -250,7 +281,24 @@ Respond in the user's language.
           }
         }
 
-        result = await executeTool(name, args);
+        if (name === 'mcp_list_tools') {
+          result = JSON.stringify(getMCPTools());
+        } else if (name === 'mcp_call_tool') {
+          const parsed = JSON.parse(args.argumentsJson);
+
+          if (!parsed || typeof parsed !== 'object' ||
+              Array.isArray(parsed)) {
+            throw new Error('Invalid MCP arguments.');
+          }
+
+          result = await callMCPTool(
+            args.server,
+            args.name,
+            parsed
+          );
+        } else {
+          result = await executeTool(name, args);
+        }
       } catch (error) {
         result = 'Error: ' + String(error);
       }

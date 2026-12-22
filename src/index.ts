@@ -1,4 +1,22 @@
 #!/usr/bin/env bun
+import {
+  startMCP,
+  stopMCP,
+  connectMCP,
+  disconnectMCP,
+  getMCPStatus,
+  getMCPTools
+} from './mcp/manager.ts';
+import {
+  getSettings,
+  saveSettings
+} from './settings/index.ts';
+
+import {
+  getMCPConfig,
+  initializeMCP,
+  toggleMCPServer
+} from './mcp/config.ts';
 import { formatModelName, registerModelName } from './ai/model-names';
 
 import { runAgent } from './ai/agent';
@@ -40,9 +58,26 @@ const renderer = await createCliRenderer();
 
 renderer.setBackgroundColor(theme.background);
 
-let mode = 'Build';
-let selectedModel = '';
-let session = createSession();
+const savedSettings = getSettings();
+
+let mode = savedSettings.mode === 'Plan'
+  ? 'Plan'
+  : 'Build';
+
+let selectedModel = getCredentials()['Google Gemini']
+  ? savedSettings.selectedModel
+  : '';
+
+if (selectedModel && savedSettings.modelName) {
+  registerModelName(
+    selectedModel,
+    savedSettings.modelName
+  );
+}
+
+let session = getSessions().find(
+  item => item.id === savedSettings.lastSessionId
+) || createSession();
 let busy = false;
 
 const root = new BoxRenderable(renderer, {
@@ -105,7 +140,19 @@ const modal = new ModalManager(renderer);
 const chat = createChat(renderer);
 let chatActive = false;
 
+function persistState() {
+  saveSettings({
+    selectedModel,
+    modelName: selectedModel
+      ? formatModelName(selectedModel)
+      : '',
+    mode,
+    lastSessionId: session.id
+  });
+}
+
 function refreshChat() {
+  persistState();
   chat.updateModel(mode, formatModelName(selectedModel));
 
   chat.sidebar.update({
@@ -130,6 +177,7 @@ function showChat() {
 }
 
 function showHome() {
+  persistState();
   chat.root.visible = false;
   root.visible = true;
   chatActive = false;
@@ -158,6 +206,7 @@ function openModal(
 }
 
 function updateFooter() {
+  persistState();
   footer.content =
     `${mode} | ${formatModelName(selectedModel)} | Ctrl+C`;
 }
@@ -394,6 +443,7 @@ async function submit(value: string) {
         if (provider === 'Google Gemini') {
           selectedModel = '';
           updateFooter();
+          refreshChat();
         }
 
         output.content = provider + ' disconnected.';
@@ -572,10 +622,7 @@ async function submit(value: string) {
             'Remote SSH: Not implemented'
           ]);
         } else {
-          openModal('Appearance', [
-            'Vector Dark',
-            'Accent: #66CEFA'
-          ]);
+          appearanceSettings();
         }
       });
       break;
@@ -589,7 +636,7 @@ async function submit(value: string) {
       break;
 
     case 'mcp':
-      openModal('MCP', ['Not implemented']);
+      mcpSettings();
       break;
 
     case 'keybinds':
@@ -654,3 +701,132 @@ renderer.keyInput.on('keypress', key => {
     chat.scroll(1);
   }
 });
+
+
+function appearanceSettings() {
+  const settings = getSettings();
+
+  openModal('Appearance', [
+    'Theme: Vector Dark',
+    'Accent: #66CEFA',
+    'Sidebar: ' + (
+      settings.appearance.sidebar
+        ? 'Visible'
+        : 'Hidden'
+    )
+  ], value => {
+    if (value.startsWith('Sidebar:')) {
+      const visible = !settings.appearance.sidebar;
+
+      saveSettings({
+        appearance: {
+          ...settings.appearance,
+          sidebar: visible
+        }
+      });
+
+      chat.sidebar.box.visible = visible;
+    }
+
+    appearanceSettings();
+  });
+}
+
+function mcpSettings() {
+  const servers = getMCPStatus();
+
+  if (!servers.length) {
+    openModal('MCP Servers', [
+      'No servers configured',
+      'Config: ~/.vector/mcp.json'
+    ]);
+    return;
+  }
+
+  const choices = new Map<string, string>();
+
+  for (const server of servers) {
+    const status = server.connected
+      ? 'Connected'
+      : server.error
+        ? 'Error'
+        : server.enabled
+          ? 'Disconnected'
+          : 'Disabled';
+
+    choices.set(
+      server.name + ' | ' + status +
+      ' | ' + server.tools + ' tools',
+      server.name
+    );
+  }
+
+  openModal('MCP Servers', [...choices.keys()], value => {
+    const name = choices.get(value);
+    if (!name) return;
+
+    const server = getMCPStatus().find(s => s.name === name);
+    if (!server) return;
+
+    openModal(name, [
+      server.enabled ? 'Disable' : 'Enable',
+      'Reconnect',
+      'View tools',
+      'View status',
+      'Back'
+    ], async action => {
+      try {
+        if (action === 'Disable') {
+          toggleMCPServer(name);
+          await disconnectMCP(name);
+        } else if (action === 'Enable') {
+          toggleMCPServer(name);
+          await connectMCP(name);
+        } else if (action === 'Reconnect') {
+          await disconnectMCP(name);
+          await connectMCP(name);
+        } else if (action === 'View tools') {
+          openModal(
+            name + ' - Tools',
+            getMCPTools()
+              .filter(t => t.server === name)
+              .map(t => t.name)
+          );
+          return;
+        } else if (action === 'View status') {
+          openModal(name, [
+            server.connected ? 'Connected' : 'Disconnected',
+            server.error || 'No recorded error'
+          ]);
+          return;
+        }
+      } catch (error) {
+        chat.addMessage('error', String(error));
+      }
+
+      refreshChat();
+      mcpSettings();
+    });
+  });
+}
+
+initializeMCP();
+
+startMCP().then(() => refreshChat()).catch(error => {
+  console.error('MCP:', error);
+});
+
+process.once('beforeExit', () => {
+  void stopMCP();
+});
+
+chat.sidebar.box.visible =
+  savedSettings.appearance.sidebar;
+
+updateFooter();
+
+if (session.messages.length > 0) {
+  loadChat();
+} else {
+  refreshChat();
+}

@@ -1,4 +1,9 @@
 import {
+  readData,
+  writeData
+} from '../settings/index.ts';
+
+import {
   existsSync,
   readFileSync,
   writeFileSync,
@@ -26,7 +31,19 @@ export type Todo = {
   status: 'pending' | 'in_progress' | 'completed';
 };
 
-export const todos: Todo[] = [];
+export const todos: Todo[] =
+  readData<Record<string, Todo[]>>(
+    'tasks.json', {}
+  )[root] || [];
+
+export function saveTasks() {
+  const projects = readData<Record<string, Todo[]>>(
+    'tasks.json', {}
+  );
+
+  projects[root] = todos;
+  writeData('tasks.json', projects);
+}
 export const changedFiles = new Set<string>();
 
 function insideRoot(path: string) {
@@ -249,6 +266,7 @@ export async function executeTool(
       }
 
       todos.splice(0, todos.length, ...args.tasks);
+      saveTasks();
 
       return 'Task list updated.';
 
