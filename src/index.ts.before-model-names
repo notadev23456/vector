@@ -1,0 +1,634 @@
+#!/usr/bin/env bun
+
+import { runAgent } from './ai/agent';
+import {
+  getPermissions,
+  setPermission
+} from './permissions';
+import {
+  todos,
+  changedFiles,
+  openBrowser
+} from './tools/executor';
+import { createChat } from './tui/chat.ts';
+
+import { generate, listModels } from './ai/engine';
+import { getCredentials, removeCredential } from './config';
+import {
+  createSession,
+  getSessions,
+  saveSession,
+  deleteSession,
+  forkSession
+} from './sessions';
+import { readdirSync } from 'node:fs';
+import { setupKeyboard } from './tui/keyboard';
+import { ModalManager } from './tui/modal';
+import { providers } from './providers';
+
+import {
+  createCliRenderer,
+  BoxRenderable,
+  TextRenderable
+} from '@opentui/core';
+
+import { theme } from './tui/theme';
+import { commands } from './commands';
+
+const renderer = await createCliRenderer();
+
+renderer.setBackgroundColor(theme.background);
+
+let mode = 'Build';
+let selectedModel = '';
+let session = createSession();
+let busy = false;
+
+const root = new BoxRenderable(renderer, {
+  id: 'vector',
+  width: '100%',
+  height: '100%',
+  flexDirection: 'column',
+  justifyContent: 'center',
+  alignItems: 'center'
+});
+
+const panel = new BoxRenderable(renderer, {
+  id: 'panel',
+  width: '90%',
+  flexDirection: 'column'
+});
+
+const logo = new TextRenderable(renderer, {
+  id: 'logo',
+  fg: theme.primary,
+  content: `
+██╗   ██╗███████╗ ██████╗████████╗ ██████╗ ██████╗
+██║   ██║██╔════╝██╔════╝╚══██╔══╝██╔═══██╗██╔══██╗
+██║   ██║█████╗  ██║        ██║   ██║   ██║██████╔╝
+╚██╗ ██╔╝██╔══╝  ██║        ██║   ██║   ██║██╔══██╗
+ ╚████╔╝ ███████╗╚██████╗   ██║   ╚██████╔╝██║  ██║
+  ╚═══╝  ╚══════╝ ╚═════╝   ╚═╝    ╚═════╝ ╚═╝  ╚═╝
+`
+});
+
+const output = new TextRenderable(renderer, {
+  id: 'output',
+  content: 'AI Development Terminal — /help',
+  fg: theme.text
+});
+
+const input = new TextRenderable(renderer, {
+  id: 'prompt',
+  width: '100%',
+  content: '> Ask anything... ▏',
+  fg: theme.text,
+  bg: theme.surface
+});
+
+const footer = new TextRenderable(renderer, {
+  id: 'footer',
+  content: 'Build | No model connected | Ctrl+C',
+  fg: theme.muted
+});
+
+root.add(logo);
+panel.add(output);
+panel.add(input);
+panel.add(footer);
+root.add(panel);
+renderer.root.add(root);
+
+const modal = new ModalManager(renderer);
+
+const chat = createChat(renderer);
+let chatActive = false;
+
+function refreshChat() {
+  chat.updateModel(mode, selectedModel);
+
+  chat.sidebar.update({
+    name: session.name,
+    model: selectedModel,
+    mode,
+    messages: session.messages.length,
+    tasks: todos,
+    files: [...changedFiles],
+    busy
+  });
+}
+
+function showChat() {
+  if (!chatActive) {
+    root.visible = false;
+    chat.root.visible = true;
+    chatActive = true;
+  }
+
+  refreshChat();
+}
+
+function showHome() {
+  chat.root.visible = false;
+  root.visible = true;
+  chatActive = false;
+}
+
+function loadChat() {
+  chat.clear();
+
+  for (const message of session.messages) {
+    chat.addMessage(message.role, message.content);
+  }
+
+  showChat();
+}
+
+chat.root.visible = false;
+renderer.root.add(chat.root);
+
+
+function openModal(
+  title: string,
+  items: string[],
+  callback?: (value: string) => void
+) {
+  modal.open(title, items, callback);
+}
+
+function updateFooter() {
+  footer.content =
+    `${mode} | ${selectedModel || 'No model selected'} | Ctrl+C`;
+}
+
+function setMode(next: string) {
+  mode = next;
+  updateFooter();
+  output.content = `Mode ${mode} activated.`;
+  refreshChat();
+}
+
+async function selectModel() {
+  output.content = 'Loading Gemini models...';
+
+  try {
+    const models = await listModels();
+
+    if (!models.length) {
+      output.content = 'No compatible models found.';
+      return;
+    }
+
+    openModal(
+      'Select Gemini model',
+      models.map(m => m.id),
+      (value) => {
+        selectedModel = value;
+        updateFooter();
+        output.content = `Model selected: ${value}`;
+        refreshChat();
+      }
+    );
+  } catch (error) {
+    output.content = String(error);
+  }
+}
+
+
+function approveTool(
+  name: string,
+  args: any
+): Promise<boolean> {
+  return new Promise(resolve => {
+    const detail =
+      args.command ||
+      args.path ||
+      args.url ||
+      name;
+
+    chat.addMessage(
+      'system',
+      'Permission requested: ' + name + '\n' +
+      JSON.stringify(args, null, 2)
+    );
+
+    openModal(
+      name + ': ' + detail,
+      ['Deny', 'Allow once'],
+      value => resolve(value === 'Allow once')
+    );
+
+    const timer = setInterval(() => {
+      if (!modal.active) {
+        clearInterval(timer);
+        resolve(false);
+      }
+    }, 100);
+  });
+}
+
+function permissionSettings() {
+  const permissions = getPermissions();
+
+  openModal(
+    'Permissions',
+    Object.entries(permissions).map(
+      ([name, value]) => name + ' | ' + value
+    ),
+    item => {
+      const name = item.split(' | ')[0];
+
+      openModal(
+        'Permission: ' + name,
+        ['ask', 'allow', 'deny'],
+        value => {
+          setPermission(
+            name,
+            value as 'ask' | 'allow' | 'deny'
+          );
+
+          permissionSettings();
+        }
+      );
+    }
+  );
+}
+
+async function ask(message: string) {
+  if (!selectedModel) {
+    output.content = 'Use /connect and /models first.';
+
+    if (chatActive) {
+      chat.addMessage(
+        'error',
+        'Use /connect and /models first.'
+      );
+    }
+
+    return;
+  }
+
+  if (busy) return;
+
+  busy = true;
+  const current = session;
+
+  if (current.name === 'New conversation') {
+    current.name = message.slice(0, 40);
+  }
+
+  showChat();
+
+  chat.addMessage('user', message);
+
+  const response = chat.addMessage(
+    'assistant',
+    'Thinking...'
+  );
+
+  const messages = [
+    ...current.messages,
+    { role: 'user' as const, content: message }
+  ];
+
+  refreshChat();
+
+  try {
+    const answer = await runAgent(
+      selectedModel,
+      messages,
+      mode,
+      {
+        approve: approveTool,
+        onTool: (name, result) => {
+          const summary = name === 'read_file'
+            ? 'File read completed.'
+            : result.slice(0, 1500);
+
+          chat.addMessage(
+            'system',
+            name + '\\n' + summary
+          );
+
+          refreshChat();
+        }
+      }
+    );
+
+    current.messages = [
+      ...messages,
+      { role: 'assistant', content: answer }
+    ];
+
+    saveSession(current);
+
+    response.content = answer;
+  } catch (error) {
+    response.content = 'Request failed.';
+    chat.addMessage('error', String(error));
+  } finally {
+    busy = false;
+    refreshChat();
+  }
+}
+
+async function submit(value: string) {
+  if (!value) return;
+
+  if (busy && value !== '/exit') {
+    output.content = 'Wait for the current request.';
+    return;
+  }
+
+  if (!value.startsWith('/')) {
+    await ask(value);
+    return;
+  }
+
+  const [name, ...args] = value.slice(1).split(/\s+/);
+
+  switch (name) {
+    case 'connect':
+      openModal('Connect provider', providers, provider => {
+        modal.openApi(provider, saved => {
+          output.content = saved
+            ? provider + ' API key saved locally.'
+            : 'Connection cancelled.';
+        });
+      });
+      break;
+
+    case 'disconnect': {
+      const connected = Object.keys(getCredentials());
+
+      if (!connected.length) {
+        output.content = 'No saved credentials.';
+        break;
+      }
+
+      openModal('Disconnect provider', connected, provider => {
+        removeCredential(provider);
+
+        if (provider === 'Google Gemini') {
+          selectedModel = '';
+          updateFooter();
+        }
+
+        output.content = provider + ' disconnected.';
+      });
+      break;
+    }
+
+    case 'providers': {
+      const credentials = getCredentials();
+
+      openModal(
+        'AI Providers',
+        providers.map(p =>
+          p + (credentials[p] ? ' [Key saved]' : '')
+        )
+      );
+      break;
+    }
+
+    case 'models':
+      await selectModel();
+      break;
+
+    case 'help':
+      openModal(
+        'Vector Commands',
+        Object.entries(commands).map(
+          ([k, v]) => `/${k} - ${v}`
+        )
+      );
+      break;
+
+    case 'mode':
+      if (args[0]?.toLowerCase() === 'plan') {
+        setMode('Plan');
+      } else if (args[0]?.toLowerCase() === 'build') {
+        setMode('Build');
+      } else {
+        openModal('Select mode', ['Plan', 'Build'], setMode);
+      }
+      break;
+
+    case 'plan':
+      setMode('Plan');
+      break;
+
+    case 'build':
+      setMode('Build');
+      break;
+
+    case 'new':
+      session = createSession();
+      chat.clear();
+      showHome();
+      output.content = 'New conversation created.';
+      break;
+
+    case 'sessions': {
+      const sessions = getSessions();
+
+      openModal(
+        'Saved conversations',
+        sessions.map(s => s.id + ' | ' + s.name),
+        value => {
+          const id = value.split(' | ')[0];
+          const found = sessions.find(s => s.id === id);
+
+          if (found) {
+            session = found;
+            loadChat();
+          }
+        }
+      );
+      break;
+    }
+
+    case 'rename':
+      if (!args.length) {
+        output.content = 'Usage: /rename <name>';
+        break;
+      }
+
+      session.name = args.join(' ');
+      saveSession(session);
+      output.content = 'Renamed: ' + session.name;
+      refreshChat();
+      break;
+
+    case 'delete':
+      openModal(
+        'Delete current conversation?',
+        ['Cancel', 'Delete'],
+        value => {
+          if (value === 'Delete') {
+            deleteSession(session.id);
+            session = createSession();
+            chat.clear();
+            showHome();
+            output.content = 'Conversation deleted.';
+          }
+        }
+      );
+      break;
+
+    case 'fork':
+      session = forkSession(session);
+      loadChat();
+      output.content = 'Conversation duplicated.';
+      break;
+
+    case 'retry': {
+      const messages = session.messages;
+      const last = messages.findLastIndex(
+        m => m.role === 'user'
+      );
+
+      if (last < 0 || !selectedModel) {
+        output.content = 'No message to retry or model selected.';
+        break;
+      }
+
+      const previous = [...messages];
+      const message = messages[last].content;
+      session.messages = messages.slice(0, last);
+      loadChat();
+
+      await ask(message);
+
+      if (session.messages.length === last) {
+        session.messages = previous;
+        loadChat();
+      }
+      break;
+    }
+
+    case 'files':
+      openModal(
+        'Project files',
+        readdirSync(process.cwd(), {
+          withFileTypes: true
+        }).filter(f => f.name !== '.git')
+          .map(f => f.isDirectory()
+            ? '[DIR] ' + f.name
+            : f.name)
+      );
+      break;
+
+    case 'projects':
+      openModal('Current project', [process.cwd()]);
+      break;
+
+    case 'status':
+      output.content =
+        `Mode: ${mode}\nProject: ${process.cwd()}\n` +
+        `Model: ${selectedModel || 'None'}\n` +
+        `Session: ${session.name}`;
+      break;
+
+    case 'settings':
+      openModal('Vector Settings', [
+        'Permissions',
+        'Execution environment',
+        'Appearance',
+        'API credentials'
+      ], value => {
+        if (value === 'Permissions') {
+          permissionSettings();
+        } else if (value === 'API credentials') {
+          openModal('Connect provider', providers, provider => {
+            modal.openApi(provider, () => {});
+          });
+        } else if (value === 'Execution environment') {
+          openModal('Execution environment', [
+            'Current machine: Active',
+            'Docker Sandbox: Not implemented',
+            'Remote SSH: Not implemented'
+          ]);
+        } else {
+          openModal('Appearance', [
+            'Vector Dark',
+            'Accent: #66CEFA'
+          ]);
+        }
+      });
+      break;
+
+    case 'permissions':
+      permissionSettings();
+      break;
+
+    case 'agents':
+      openModal('Agents', ['The Agency - Coming soon']);
+      break;
+
+    case 'mcp':
+      openModal('MCP', ['Not implemented']);
+      break;
+
+    case 'keybinds':
+      openModal('Keyboard shortcuts', [
+        'Enter - Submit / Select',
+        'Escape - Close / Cancel',
+        'Up / Down - Navigate',
+        'Ctrl+C - Exit'
+      ]);
+      break;
+
+    case 'clear':
+      output.content = '';
+      if (chatActive) chat.clear();
+      break;
+
+    case 'version':
+      output.content = 'Vector v1.0.0';
+      break;
+
+    case 'discord':
+      if (chatActive) {
+        chat.addMessage(
+          'system',
+          'https://discord.gg/nQRQDTnSMM'
+        );
+      } else {
+        output.content = 'https://discord.gg/nQRQDTnSMM';
+      }
+
+      openBrowser('https://discord.gg/nQRQDTnSMM')
+        .catch(() => {});
+      break;
+
+    case 'exit':
+      renderer.destroy();
+      break;
+
+    default:
+      output.content = Object.hasOwn(commands, name)
+        ? `/${name}: Not implemented yet.`
+        : `Unknown command: /${name}`;
+  }
+}
+
+setupKeyboard(renderer, modal, (value) => {
+  chat.setPrompt(value);
+  input.content = value
+    ? '> ' + value + ' ▏'
+    : '> Ask anything... ▏';
+}, submit);
+
+
+renderer.keyInput.on('keypress', key => {
+  if (!chatActive || modal.active) return;
+
+  if (key.name === 'pageup') {
+    chat.scroll(-1);
+  }
+
+  if (key.name === 'pagedown') {
+    chat.scroll(1);
+  }
+});

@@ -1,0 +1,226 @@
+#!/usr/bin/env bun
+import { ModalManager } from './tui/modal';
+import { providers } from './providers';
+
+import {
+  createCliRenderer,
+  BoxRenderable,
+  TextRenderable,
+  InputRenderable,
+  InputRenderableEvents
+} from '@opentui/core';
+
+import { theme } from './tui/theme';
+import { commands } from './commands';
+
+const renderer = await createCliRenderer();
+
+renderer.setBackgroundColor(theme.background);
+
+let mode = 'Build';
+
+const root = new BoxRenderable(renderer, {
+  id: 'vector',
+  width: '100%',
+  height: '100%',
+  flexDirection: 'column',
+  justifyContent: 'center',
+  alignItems: 'center'
+});
+
+const panel = new BoxRenderable(renderer, {
+  id: 'panel',
+  width: '90%',
+  flexDirection: 'column'
+});
+
+const logo = new TextRenderable(renderer, {
+  id: 'logo',
+  fg: theme.primary,
+  content: `
+██╗   ██╗███████╗ ██████╗████████╗ ██████╗ ██████╗
+██║   ██║██╔════╝██╔════╝╚══██╔══╝██╔═══██╗██╔══██╗
+██║   ██║█████╗  ██║        ██║   ██║   ██║██████╔╝
+╚██╗ ██╔╝██╔══╝  ██║        ██║   ██║   ██║██╔══██╗
+ ╚████╔╝ ███████╗╚██████╗   ██║   ╚██████╔╝██║  ██║
+  ╚═══╝  ╚══════╝ ╚═════╝   ╚═╝    ╚═════╝ ╚═╝  ╚═╝
+`
+});
+
+const output = new TextRenderable(renderer, {
+  id: 'output',
+  content: 'AI Development Terminal — /help',
+  fg: theme.text
+});
+
+const input = new InputRenderable(renderer, {
+  id: 'prompt',
+  width: '100%',
+  placeholder: '> Ask anything...',
+  textColor: theme.text,
+  backgroundColor: theme.surface,
+  focusedBackgroundColor: theme.surface
+});
+
+const footer = new TextRenderable(renderer, {
+  id: 'footer',
+  content: 'Build | No model connected | Ctrl+C',
+  fg: theme.muted
+});
+
+root.add(logo);
+panel.add(output);
+panel.add(input);
+panel.add(footer);
+root.add(panel);
+renderer.root.add(root);
+
+input.focus();
+
+const modal = new ModalManager(renderer, () => {
+  input.focus();
+});
+
+function openModal(
+  title: string,
+  items: string[],
+  callback?: (value: string) => void
+) {
+  input.blur();
+  modal.open(title, items, callback);
+}
+
+
+function setMode(next: string) {
+  mode = next;
+  footer.content = `${mode} | No model connected | Ctrl+C`;
+  output.content = `Mode ${mode} activated.`;
+}
+
+input.on(InputRenderableEvents.ENTER, () => {
+  const value = input.value.trim();
+
+  input.value = '';
+
+  if (!value) return;
+
+  if (!value.startsWith('/')) {
+    output.content = 'No AI model connected.';
+    return;
+  }
+
+  const [name, ...args] = value.slice(1).split(/\s+/);
+
+  switch (name) {
+    case 'connect':
+      openModal('Connect provider', providers, (value) => {
+        output.content = value + ' selected. API setup coming soon.';
+      });
+      break;
+
+    case 'providers':
+      openModal('AI Providers', providers);
+      break;
+
+    case 'models':
+      openModal('Select model', ['No provider connected']);
+      break;
+
+    case 'agents':
+      openModal('Agents', ['The Agency - Coming soon']);
+      break;
+
+    case 'settings':
+      openModal('Settings', [
+        'Appearance',
+        'Language',
+        'Keyboard shortcuts',
+        'Permissions'
+      ], (value) => {
+        output.content = value + ' - Coming soon.';
+      });
+      break;
+
+    case 'sessions':
+      openModal('Sessions', ['No saved sessions']);
+      break;
+
+    case 'permissions':
+      openModal('Permissions', [
+        'Read files',
+        'Write files',
+        'Execute commands',
+        'Network access'
+      ], (value) => {
+        output.content = value + ' - Coming soon.';
+      });
+      break;
+
+    case 'mcp':
+      openModal('MCP Servers', ['No MCP server connected']);
+      break;
+
+    case 'help':
+      openModal(
+        'Vector Commands',
+        Object.entries(commands).map(
+          ([k, v]) => `/${k} - ${v}`
+        )
+      );
+      break;
+
+    case '__legacy_help':
+
+      output.content = Object.entries(commands)
+        .map(([k, v]) => `/${k} — ${v}`)
+        .join('\n');
+      break;
+
+    case 'exit':
+      renderer.destroy();
+      break;
+
+    case 'clear':
+      output.content = '';
+      break;
+
+    case 'version':
+      output.content = 'Vector v1.0.0';
+      break;
+
+    case 'status':
+      output.content = `Mode: ${mode}\nProject: ${process.cwd()}\nAI: Disconnected`;
+      break;
+
+    case 'plan':
+      setMode('Plan');
+      break;
+
+    case 'build':
+      setMode('Build');
+      break;
+
+    case 'mode':
+      if (args[0]?.toLowerCase() === 'plan') {
+        setMode('Plan');
+      } else if (args[0]?.toLowerCase() === 'build') {
+        setMode('Build');
+      } else {
+        output.content = '/mode plan | /mode build';
+      }
+      break;
+
+    case 'keybinds':
+      output.content = 'Enter: Send | Ctrl+C: Exit';
+      break;
+
+    case 'discord':
+      output.content = 'Discord server not configured.';
+      break;
+
+    default:
+      output.content = Object.hasOwn(commands, name)
+        ? `/${name}: Coming soon.`
+        : `Unknown command: /${name}`;
+  }
+});

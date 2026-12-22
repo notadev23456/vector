@@ -1,0 +1,133 @@
+import {
+  BoxRenderable,
+  TextRenderable,
+  type CliRenderer
+} from '@opentui/core';
+
+import { theme } from './theme';
+
+export class ModalManager {
+  private box: BoxRenderable | null = null;
+  private body: TextRenderable | null = null;
+  private items: string[] = [];
+  private selected = 0;
+  private callback?: (value: string) => void;
+
+  constructor(
+    private renderer: CliRenderer,
+    private onClose: () => void
+  ) {
+    renderer.keyInput.on('keypress', (key) => {
+      if (!this.box) return;
+
+      switch (key.name) {
+        case 'escape':
+          this.close();
+          break;
+
+        case 'up':
+          this.selected = Math.max(0, this.selected - 1);
+          this.render();
+          break;
+
+        case 'down':
+          this.selected = Math.min(
+            this.items.length - 1,
+            this.selected + 1
+          );
+          this.render();
+          break;
+
+        case 'return':
+        case 'enter': {
+          const value = this.items[this.selected];
+          const callback = this.callback;
+          this.close();
+
+          if (value !== undefined) {
+            callback?.(value);
+          }
+          break;
+        }
+      }
+    });
+  }
+
+  open(
+    title: string,
+    items: string[],
+    callback?: (value: string) => void
+  ) {
+    if (this.box) this.close();
+
+    this.items = items;
+    this.selected = 0;
+    this.callback = callback;
+
+    this.box = new BoxRenderable(this.renderer, {
+      id: 'vector-modal',
+      position: 'absolute',
+      top: '15%',
+      left: '15%',
+      width: '70%',
+      height: '70%',
+      zIndex: 100,
+      border: true,
+      borderColor: theme.primary,
+      backgroundColor: theme.surface,
+      flexDirection: 'column',
+      padding: 1
+    });
+
+    const header = new TextRenderable(this.renderer, {
+      id: 'modal-header',
+      content: title,
+      fg: theme.primary
+    });
+
+    this.body = new TextRenderable(this.renderer, {
+      id: 'modal-body',
+      fg: theme.text,
+      flexGrow: 1
+    });
+
+    const footer = new TextRenderable(this.renderer, {
+      id: 'modal-footer',
+      content: '↑ ↓ Navigate | Enter Select | Esc Close',
+      fg: theme.muted
+    });
+
+    this.box.add(header);
+    this.box.add(this.body);
+    this.box.add(footer);
+
+    this.renderer.root.add(this.box);
+    this.render();
+  }
+
+  private render() {
+    if (!this.body) return;
+
+    const start = Math.max(0, this.selected - 5);
+
+    this.body.content = this.items
+      .slice(start, start + 7)
+      .map((item, index) => {
+        return index + start === this.selected
+          ? ` > ${item}`
+          : `   ${item}`;
+      })
+      .join('\n');
+  }
+
+  close() {
+    if (!this.box) return;
+
+    this.renderer.root.remove('vector-modal');
+    this.box.destroy();
+    this.box = null;
+    this.body = null;
+    this.callback = undefined;
+    this.onClose();
+  }
+}

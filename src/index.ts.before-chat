@@ -1,0 +1,436 @@
+#!/usr/bin/env bun
+
+import { generate, listModels } from './ai/engine';
+import { getCredentials, removeCredential } from './config';
+import {
+  createSession,
+  getSessions,
+  saveSession,
+  deleteSession,
+  forkSession
+} from './sessions';
+import { readdirSync } from 'node:fs';
+import { setupKeyboard } from './tui/keyboard';
+import { ModalManager } from './tui/modal';
+import { providers } from './providers';
+
+import {
+  createCliRenderer,
+  BoxRenderable,
+  TextRenderable
+} from '@opentui/core';
+
+import { theme } from './tui/theme';
+import { commands } from './commands';
+
+const renderer = await createCliRenderer();
+
+renderer.setBackgroundColor(theme.background);
+
+let mode = 'Build';
+let selectedModel = '';
+let session = createSession();
+let busy = false;
+
+const root = new BoxRenderable(renderer, {
+  id: 'vector',
+  width: '100%',
+  height: '100%',
+  flexDirection: 'column',
+  justifyContent: 'center',
+  alignItems: 'center'
+});
+
+const panel = new BoxRenderable(renderer, {
+  id: 'panel',
+  width: '90%',
+  flexDirection: 'column'
+});
+
+const logo = new TextRenderable(renderer, {
+  id: 'logo',
+  fg: theme.primary,
+  content: `
+██╗   ██╗███████╗ ██████╗████████╗ ██████╗ ██████╗
+██║   ██║██╔════╝██╔════╝╚══██╔══╝██╔═══██╗██╔══██╗
+██║   ██║█████╗  ██║        ██║   ██║   ██║██████╔╝
+╚██╗ ██╔╝██╔══╝  ██║        ██║   ██║   ██║██╔══██╗
+ ╚████╔╝ ███████╗╚██████╗   ██║   ╚██████╔╝██║  ██║
+  ╚═══╝  ╚══════╝ ╚═════╝   ╚═╝    ╚═════╝ ╚═╝  ╚═╝
+`
+});
+
+const output = new TextRenderable(renderer, {
+  id: 'output',
+  content: 'AI Development Terminal — /help',
+  fg: theme.text
+});
+
+const input = new TextRenderable(renderer, {
+  id: 'prompt',
+  width: '100%',
+  content: '> Ask anything... ▏',
+  fg: theme.text,
+  bg: theme.surface
+});
+
+const footer = new TextRenderable(renderer, {
+  id: 'footer',
+  content: 'Build | No model connected | Ctrl+C',
+  fg: theme.muted
+});
+
+root.add(logo);
+panel.add(output);
+panel.add(input);
+panel.add(footer);
+root.add(panel);
+renderer.root.add(root);
+
+const modal = new ModalManager(renderer);
+
+function openModal(
+  title: string,
+  items: string[],
+  callback?: (value: string) => void
+) {
+  modal.open(title, items, callback);
+}
+
+function updateFooter() {
+  footer.content =
+    `${mode} | ${selectedModel || 'No model selected'} | Ctrl+C`;
+}
+
+function setMode(next: string) {
+  mode = next;
+  updateFooter();
+  output.content = `Mode ${mode} activated.`;
+}
+
+async function selectModel() {
+  output.content = 'Loading Gemini models...';
+
+  try {
+    const models = await listModels();
+
+    if (!models.length) {
+      output.content = 'No compatible models found.';
+      return;
+    }
+
+    openModal(
+      'Select Gemini model',
+      models.map(m => m.id),
+      (value) => {
+        selectedModel = value;
+        updateFooter();
+        output.content = `Model selected: ${value}`;
+      }
+    );
+  } catch (error) {
+    output.content = String(error);
+  }
+}
+
+async function ask(message: string) {
+  if (!selectedModel) {
+    output.content = 'Use /connect and /models first.';
+    return;
+  }
+
+  if (busy) {
+    output.content = 'A request is already running.';
+    return;
+  }
+
+  busy = true;
+  const current = session;
+
+  const messages = [
+    ...current.messages,
+    { role: 'user' as const, content: message }
+  ];
+
+  output.content = 'Vector is thinking...';
+
+  try {
+    const answer = await generate(
+      selectedModel,
+      messages,
+      mode
+    );
+
+    current.messages = [
+      ...messages,
+      { role: 'assistant', content: answer }
+    ];
+
+    if (current.name === 'New conversation') {
+      current.name = message.slice(0, 40);
+    }
+
+    saveSession(current);
+
+    output.content = answer;
+  } catch (error) {
+    output.content = String(error);
+  } finally {
+    busy = false;
+  }
+}
+
+async function submit(value: string) {
+  if (!value) return;
+
+  if (busy && value !== '/exit') {
+    output.content = 'Wait for the current request.';
+    return;
+  }
+
+  if (!value.startsWith('/')) {
+    await ask(value);
+    return;
+  }
+
+  const [name, ...args] = value.slice(1).split(/\s+/);
+
+  switch (name) {
+    case 'connect':
+      openModal('Connect provider', providers, provider => {
+        modal.openApi(provider, saved => {
+          output.content = saved
+            ? provider + ' API key saved locally.'
+            : 'Connection cancelled.';
+        });
+      });
+      break;
+
+    case 'disconnect': {
+      const connected = Object.keys(getCredentials());
+
+      if (!connected.length) {
+        output.content = 'No saved credentials.';
+        break;
+      }
+
+      openModal('Disconnect provider', connected, provider => {
+        removeCredential(provider);
+
+        if (provider === 'Google Gemini') {
+          selectedModel = '';
+          updateFooter();
+        }
+
+        output.content = provider + ' disconnected.';
+      });
+      break;
+    }
+
+    case 'providers': {
+      const credentials = getCredentials();
+
+      openModal(
+        'AI Providers',
+        providers.map(p =>
+          p + (credentials[p] ? ' [Key saved]' : '')
+        )
+      );
+      break;
+    }
+
+    case 'models':
+      await selectModel();
+      break;
+
+    case 'help':
+      openModal(
+        'Vector Commands',
+        Object.entries(commands).map(
+          ([k, v]) => `/${k} - ${v}`
+        )
+      );
+      break;
+
+    case 'mode':
+      if (args[0]?.toLowerCase() === 'plan') {
+        setMode('Plan');
+      } else if (args[0]?.toLowerCase() === 'build') {
+        setMode('Build');
+      } else {
+        openModal('Select mode', ['Plan', 'Build'], setMode);
+      }
+      break;
+
+    case 'plan':
+      setMode('Plan');
+      break;
+
+    case 'build':
+      setMode('Build');
+      break;
+
+    case 'new':
+      session = createSession();
+      output.content = 'New conversation created.';
+      break;
+
+    case 'sessions': {
+      const sessions = getSessions();
+
+      openModal(
+        'Saved conversations',
+        sessions.map(s => s.id + ' | ' + s.name),
+        value => {
+          const id = value.split(' | ')[0];
+          const found = sessions.find(s => s.id === id);
+
+          if (found) {
+            session = found;
+            output.content = session.messages
+              .map(m => m.role + ': ' + m.content)
+              .join('\n\n') || session.name;
+          }
+        }
+      );
+      break;
+    }
+
+    case 'rename':
+      if (!args.length) {
+        output.content = 'Usage: /rename <name>';
+        break;
+      }
+
+      session.name = args.join(' ');
+      saveSession(session);
+      output.content = 'Renamed: ' + session.name;
+      break;
+
+    case 'delete':
+      openModal(
+        'Delete current conversation?',
+        ['Cancel', 'Delete'],
+        value => {
+          if (value === 'Delete') {
+            deleteSession(session.id);
+            session = createSession();
+            output.content = 'Conversation deleted.';
+          }
+        }
+      );
+      break;
+
+    case 'fork':
+      session = forkSession(session);
+      output.content = 'Conversation duplicated.';
+      break;
+
+    case 'retry': {
+      const messages = session.messages;
+      const last = messages.findLastIndex(
+        m => m.role === 'user'
+      );
+
+      if (last < 0 || !selectedModel) {
+        output.content = 'No message to retry or model selected.';
+        break;
+      }
+
+      const previous = [...messages];
+      const message = messages[last].content;
+      session.messages = messages.slice(0, last);
+
+      await ask(message);
+
+      if (session.messages.length === last) {
+        session.messages = previous;
+      }
+      break;
+    }
+
+    case 'files':
+      openModal(
+        'Project files',
+        readdirSync(process.cwd(), {
+          withFileTypes: true
+        }).filter(f => f.name !== '.git')
+          .map(f => f.isDirectory()
+            ? '[DIR] ' + f.name
+            : f.name)
+      );
+      break;
+
+    case 'projects':
+      openModal('Current project', [process.cwd()]);
+      break;
+
+    case 'status':
+      output.content =
+        `Mode: ${mode}\nProject: ${process.cwd()}\n` +
+        `Model: ${selectedModel || 'None'}\n` +
+        `Session: ${session.name}`;
+      break;
+
+    case 'settings':
+      openModal('Settings', [
+        'Theme: Vector Dark',
+        'Accent: #66CEFA',
+        'API key visibility: Visible',
+        'Language: Automatic'
+      ]);
+      break;
+
+    case 'permissions':
+      openModal('Permissions', [
+        'List project files: Enabled',
+        'AI file editing: Not implemented',
+        'AI terminal execution: Not implemented'
+      ]);
+      break;
+
+    case 'agents':
+      openModal('Agents', ['The Agency - Coming soon']);
+      break;
+
+    case 'mcp':
+      openModal('MCP', ['Not implemented']);
+      break;
+
+    case 'keybinds':
+      openModal('Keyboard shortcuts', [
+        'Enter - Submit / Select',
+        'Escape - Close / Cancel',
+        'Up / Down - Navigate',
+        'Ctrl+C - Exit'
+      ]);
+      break;
+
+    case 'clear':
+      output.content = '';
+      break;
+
+    case 'version':
+      output.content = 'Vector v1.0.0';
+      break;
+
+    case 'discord':
+      output.content = 'Discord server not configured.';
+      break;
+
+    case 'exit':
+      renderer.destroy();
+      break;
+
+    default:
+      output.content = Object.hasOwn(commands, name)
+        ? `/${name}: Not implemented yet.`
+        : `Unknown command: /${name}`;
+  }
+}
+
+setupKeyboard(renderer, modal, (value) => {
+  input.content = value
+    ? '> ' + value + ' ▏'
+    : '> Ask anything... ▏';
+}, submit);
