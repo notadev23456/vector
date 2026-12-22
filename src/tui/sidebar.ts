@@ -75,9 +75,6 @@ export function createSidebar(renderer: CliRenderer) {
           )
         : ['No tasks']),
       '',
-      'MCP',
-      'No servers connected',
-      '',
       'Status',
       data.busy ? '● Generating...' : '● Ready'
     ].join('\n');

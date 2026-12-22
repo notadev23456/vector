@@ -162,7 +162,7 @@ export async function runAgent(
         ['read_file', 'list_files', 'todo_write']
           .includes(tool.name)
       )
-    : [...declarations, ...mcpDeclarations];
+    : declarations;
 
   const contents: any[] = messages.map(message => ({
     role: message.role === 'assistant'

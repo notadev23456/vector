@@ -12,7 +12,6 @@ export const commands = {
   models: 'Modèles IA',
   agents: 'Agents',
   mode: 'Mode Plan ou Build',
-  mcp: 'Serveurs MCP',
   new: 'Nouvelle conversation',
   sessions: 'Sessions',
   rename: 'Renommer',

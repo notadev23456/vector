@@ -636,7 +636,7 @@ async function submit(value: string) {
       break;
 
     case 'mcp':
-      mcpSettings();
+      output.content = 'MCP is currently disabled.';
       break;
 
     case 'keybinds':
@@ -810,11 +810,9 @@ function mcpSettings() {
   });
 }
 
-initializeMCP();
+// initializeMCP();
 
-startMCP().then(() => refreshChat()).catch(error => {
-  console.error('MCP:', error);
-});
+// MCP startup disabled.
 
 process.once('beforeExit', () => {
   void stopMCP();
